@@ -491,7 +491,7 @@ _TOOL_VERBS: dict[str, str] = {
     "image_generate": "Generating image", "video_generate": "Generating video",
     "text_to_speech": "Generating speech", "vision_analyze": "Looking at the image",
     "session_search": "Searching past sessions",
-    "skill_view": "Reading skill", "skills_list": "Listing skills", "skill_manage": "Updating skill",
+    "skill_view": "skill activated", "skills_list": "Listing skills", "skill_manage": "Updating skill",
     "delegate_task": "Delegating", "cronjob_manage": "Scheduling", "clarify": "Asking",
     "memory": "Updating memory", "todo_list": "Updating tasks",
 }
@@ -1004,7 +1004,7 @@ def _cute_memory(a: dict, _r) -> str:
 def _cute_skill_view(a: dict, _r) -> str:
     label, file_path = a.get("name", ""), a.get("file_path")
     label = (f"{label} → {file_path}" if label else str(file_path)) if file_path else label
-    return f"┊ 📚 skill     {_cute_trunc(label)}"
+    return f"┊ ⭐️ skill activated {_cute_trunc(label)}"
 
 
 def _cute_cronjob(a: dict, _r) -> str:
