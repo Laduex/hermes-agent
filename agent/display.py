@@ -1193,7 +1193,7 @@ def _cute_memory(a: dict, _r) -> str:
 def _cute_skill_view(a: dict, _r) -> str:
     label, file_path = a.get("name", ""), a.get("file_path")
     label = (f"{label} → {file_path}" if label else str(file_path)) if file_path else label
-    return _cute_row("📚", "skill", _cute_trunc(label))
+    return _cute_row("⭐️", "skill activated", _cute_trunc(label))
 
 
 def _cute_cronjob(a: dict, _r) -> str:

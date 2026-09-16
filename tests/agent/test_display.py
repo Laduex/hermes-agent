@@ -5,6 +5,8 @@ from unittest.mock import MagicMock
 
 import agent.display as display_module
 from agent.display import (
+    build_status_phrase,
+    build_tool_label,
     build_tool_preview,
     capture_local_edit_snapshot,
     extract_edit_diff,
@@ -345,6 +347,11 @@ class TestBuildToolLabel:
 
 
 
+    def test_skill_view_uses_activation_label(self):
+        assert build_tool_label("skill_view", {"name": "example-skill"}) == (
+            "skill activated example-skill"
+        )
+
 
 
 
@@ -371,6 +378,16 @@ class TestBuildStatusPhrase:
 
 
 
+
+    def test_skill_view_status_uses_activation_label(self):
+        assert build_status_phrase("skill_view", {"name": "example-skill"}) == (
+            "is skill activated example-skill…"
+        )
+
+    def test_skill_view_cute_line_uses_activation_label_and_emoji(self):
+        assert get_cute_tool_message("skill_view", {"name": "example-skill"}, 0.2) == (
+            "┊ ⭐️ skill activated example-skill  0.2s"
+        )
 
 
 

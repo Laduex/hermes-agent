@@ -3488,7 +3488,7 @@ display:
     text_to_speech: "Generating speech"
     vision_analyze: "Looking at the image"
     session_search: "Searching past sessions"
-    skill_view: "Reading skill"
+    skill_view: "skill activated"
     skills_list: "Listing skills"
     skill_manage: "Updating skill"
     delegate_task: "Delegating"
