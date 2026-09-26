@@ -488,7 +488,15 @@ class GatewayAuthorizationMixin:
         if adapter is None:
             return False
         extra = _adapter_config_extra(adapter)
-        adapter_allow = extra.get("group_allow_from" if is_group else "allow_from")
+        # Discord applies allow_from to both guild messages and DMs. A secondary
+        # multiplex profile keeps this YAML value in its adapter config rather
+        # than the process env, so looking for group_allow_from rejects every
+        # otherwise-authorized guild sender after the adapter accepts them.
+        allow_key = (
+            "allow_from" if source.platform == Platform.DISCORD
+            else "group_allow_from" if is_group else "allow_from"
+        )
+        adapter_allow = extra.get(allow_key)
         if not adapter_allow:
             # Plugin platforms (Buzz, DingTalk) spell their env allowlist as ``extra.allowed_users``;
             # under multiplex only the default profile's list reaches the env (first-writer-wins

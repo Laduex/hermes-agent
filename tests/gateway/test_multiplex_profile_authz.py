@@ -160,6 +160,73 @@ def test_adapter_auth_check_stamps_secondary_profile(monkeypatch):
     assert captured["profile"] == "coder"
 
 
+def test_discord_yaml_user_allowlist_authorizes_guild_messages_in_each_profile(tmp_path, monkeypatch):
+    """Discord's allow_from applies to guild senders as well as DMs under multiplex."""
+    from agent.secret_scope import (
+        is_multiplex_active, reset_secret_scope, set_multiplex_active, set_secret_scope,
+    )
+    from gateway.config import load_gateway_config
+    from gateway.run import GatewayRunner
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from plugins.platforms.discord.adapter import DiscordAdapter
+
+    root = tmp_path / "hermes"
+    profiles = root / "profiles"
+    profiles.mkdir(parents=True)
+    (root / "config.yaml").write_text("gateway:\n  multiplex_profiles: true\n")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    for key in ("DISCORD_ALLOWED_USERS", "GATEWAY_ALLOWED_USERS", "GATEWAY_ALLOW_ALL_USERS"):
+        monkeypatch.delenv(key, raising=False)
+
+    runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig(multiplex_profiles=True)
+    runner.adapters = {}
+    runner._profile_adapters = {}
+    runner.pairing_store = MagicMock()
+    runner.pairing_store.is_approved.return_value = False
+
+    previous_multiplex = is_multiplex_active()
+    set_multiplex_active(True)
+    try:
+        for name, allowed_id in (("alpha", "111"), ("beta", "222")):
+            home = profiles / name
+            home.mkdir()
+            (home / "config.yaml").write_text(
+                "platforms:\n  discord:\n    enabled: true\n"
+                f"discord:\n  allow_from: ['{allowed_id}']\n"
+            )
+            home_token = set_hermes_home_override(str(home))
+            scope_token = set_secret_scope({})
+            try:
+                config = load_gateway_config()
+                adapter = DiscordAdapter(config.platforms[Platform.DISCORD])
+                adapter._snapshot_gate_env()
+                adapter._allowed_user_ids = adapter._get_allowed_users()
+                assert adapter._is_allowed_user(allowed_id) is True
+            finally:
+                reset_secret_scope(scope_token)
+                reset_hermes_home_override(home_token)
+            assert config.platforms[Platform.DISCORD].extra["allow_from"] == allowed_id
+            runner._profile_adapters[name] = {Platform.DISCORD: adapter}
+
+        for name, allowed_id, denied_id in (("alpha", "111", "222"), ("beta", "222", "111"), ("alpha", "111", "222")):
+            home_token = set_hermes_home_override(str(profiles / name))
+            scope_token = set_secret_scope({})
+            try:
+                source = SessionSource(
+                    platform=Platform.DISCORD, user_id=allowed_id, chat_id=f"{name}-channel",
+                    user_name=allowed_id, chat_type="channel", profile=name,
+                )
+                assert runner._is_user_authorized(source) is True
+                source.user_id = denied_id
+                assert runner._is_user_authorized(source) is False
+            finally:
+                reset_secret_scope(scope_token)
+                reset_hermes_home_override(home_token)
+    finally:
+        set_multiplex_active(previous_multiplex)
+
+
 def test_startup_guard_gateway_allow_all_reads_scope_not_environ(monkeypatch):
     """The GATEWAY_ALLOW_ALL_USERS opt-in check inside the startup guard
     must honor the active profile secret scope (#93522): the default
