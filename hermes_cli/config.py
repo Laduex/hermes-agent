@@ -324,19 +324,30 @@ def is_nix_install_method(method: str) -> bool:
 
 
 _OFFICIAL_DOCKER_IMAGE = "nousresearch/hermes-agent"
+_UNKNOWN_DOCKER_IMAGE_UPDATE = "rebuild or pull this image through its deployment pipeline"
 
 
-def _fork_docker_image() -> str | None:
-    """Return a custom image ref from the sealed provenance marker, if present."""
+def _docker_image_provenance() -> tuple[str, str | None]:
+    """Classify the sealed image marker without turning uncertainty into official guidance."""
     try:
         from hermes_cli.image_provenance import read_image_provenance
 
         provenance = read_image_provenance()
     except Exception:
+        return "invalid", None
+    if provenance is None:
+        return "absent", None
+    if not provenance.valid:
+        return "invalid", None
+    image = provenance.image.strip() if provenance.image else None
+    return "valid", image
+
+
+def _fork_docker_image() -> str | None:
+    """Return a custom image ref from the sealed provenance marker, if present."""
+    state, image = _docker_image_provenance()
+    if state != "valid" or not image:
         return None
-    if provenance is None or not provenance.valid or not provenance.image:
-        return None
-    image = provenance.image.strip()
     return image if image and image != _OFFICIAL_DOCKER_IMAGE else None
 
 
@@ -350,6 +361,8 @@ def recommended_update_command_for_method(method: str) -> str:
     """Return the update command or guidance for a given install method."""
     if is_nix_install_method(method):
         return _NIX_UPDATE_MSG
+    if method == "docker" and _docker_image_provenance()[0] == "invalid":
+        return _UNKNOWN_DOCKER_IMAGE_UPDATE
     if method == "docker" and (image := _fork_docker_image()):
         return f"rebuild or pull the fork image '{image}' using its deployment pipeline"
     return _UPDATE_COMMAND_BY_METHOD.get(method, "hermes update")
@@ -398,6 +411,14 @@ Notes:
 
 def format_docker_update_message() -> str:
     """Return the user-facing message for ``hermes update`` inside Docker."""
+    if _docker_image_provenance()[0] == "invalid":
+        return f"""\
+✗ ``hermes update`` cannot identify the image that manages this install.
+
+The sealed image provenance marker is invalid. {_UNKNOWN_DOCKER_IMAGE_UPDATE.capitalize()},
+then reconcile the deployment without replacing its runtime-only extensions or
+persistent state.
+"""
     if image := _fork_docker_image():
         return f"""\
 ✗ ``hermes update`` doesn't apply inside this fork image ({image}).

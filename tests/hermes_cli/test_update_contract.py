@@ -134,7 +134,27 @@ def test_admission_invalid_marker_fails_closed(tmp_path, monkeypatch):
     refusal = evaluate_update_admission(tmp_path)
     assert refusal is not None
     assert refusal.code == "image-marker-invalid"
-    assert "docker pull" in refusal.update_command
+    assert "deployment pipeline" in refusal.update_command
+    assert "nousresearch/hermes-agent" not in refusal.update_command
+
+
+def test_invalid_image_marker_never_uses_official_update_guidance(tmp_path, monkeypatch):
+    import hermes_cli.image_provenance as ip
+    from hermes_cli.config import (
+        format_docker_update_message,
+        recommended_update_command_for_method,
+    )
+
+    bad = tmp_path / "image-provenance.json"
+    bad.write_text("corrupted {{")
+    monkeypatch.setattr(ip, "IMAGE_PROVENANCE_PATH", bad)
+
+    command = recommended_update_command_for_method("docker")
+    message = format_docker_update_message()
+
+    assert "deployment pipeline" in command
+    assert "nousresearch/hermes-agent" not in command
+    assert "nousresearch/hermes-agent" not in message
 
 
 def test_admission_no_marker_falls_back_to_heuristics(tmp_path, monkeypatch):
