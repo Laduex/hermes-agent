@@ -10,18 +10,24 @@ ARG RUNTIME_IMAGE
 
 FROM ${RUNTIME_IMAGE} AS decision_inbox_source
 
+# Keep the source layout independent of the interpreter minor version used by the
+# official runtime image. The runtime currently uses Python 3.14, while the
+# previous live image used Python 3.13.
+RUN mkdir -p /tmp/decision-inbox/bin /tmp/decision-inbox/site-packages && \
+    cp /opt/hermes/.venv/bin/decision-inbox /tmp/decision-inbox/bin/decision-inbox && \
+    /opt/hermes/.venv/bin/python -c "import importlib.metadata as metadata, shutil; from pathlib import Path; import hermes_decision_inbox; root = Path('/tmp/decision-inbox/site-packages'); shutil.copytree(Path(hermes_decision_inbox.__file__).parent, root / 'hermes_decision_inbox'); dist = Path(metadata.distribution('hermes-decision-inbox')._path); shutil.copytree(dist, root / dist.name)"
+
 FROM ${CORE_IMAGE}
 
 USER root
 
 COPY --from=decision_inbox_source /opt/hermes/.venv/bin/decision-inbox /opt/hermes/.venv/bin/decision-inbox
-COPY --from=decision_inbox_source /opt/hermes/.venv/lib/python3.13/site-packages/hermes_decision_inbox /opt/hermes/.venv/lib/python3.13/site-packages/hermes_decision_inbox
-COPY --from=decision_inbox_source /opt/hermes/.venv/lib/python3.13/site-packages/hermes_decision_inbox-0.3.4.dist-info /opt/hermes/.venv/lib/python3.13/site-packages/hermes_decision_inbox-0.3.4.dist-info
+COPY --from=decision_inbox_source /tmp/decision-inbox/site-packages/ /tmp/decision-inbox/site-packages/
 
 ARG HERMES_GIT_SHA
 ARG DECISION_INBOX_VERSION=0.3.4
 
-RUN /opt/hermes/.venv/bin/python -c "import hermes_decision_inbox; assert hermes_decision_inbox.__version__ == '${DECISION_INBOX_VERSION}'"
+RUN /opt/hermes/.venv/bin/python -c "import importlib.metadata as metadata, shutil, sysconfig; from pathlib import Path; source = Path('/tmp/decision-inbox/site-packages'); target = Path(sysconfig.get_paths()['purelib']); [shutil.copytree(item, target / item.name, dirs_exist_ok=True) for item in source.iterdir()]; shutil.rmtree('/tmp/decision-inbox'); import hermes_decision_inbox; assert hermes_decision_inbox.__version__ == '${DECISION_INBOX_VERSION}'; assert metadata.version('hermes-decision-inbox') == '${DECISION_INBOX_VERSION}'"
 
 LABEL org.opencontainers.image.source="https://github.com/Laduex/hermes-agent" \
       com.laduex.hermes.revision="${HERMES_GIT_SHA}" \
