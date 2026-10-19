@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import sqlite3
+from pathlib import Path
 from typing import Any, Optional, Sequence, cast
 
 from gateway.session import SessionEntry
@@ -31,6 +32,51 @@ _MAX_DELEGATE_PROVENANCE_HOPS = 16
 
 class GatewayNotificationOwnershipMixin:
     """Ownership proof and route resolution for pinned async and process completions."""
+
+    def _session_db_for_completion_key(self, session_key: str):
+        """Return the session DB that owns a completion's routing key.
+
+        Completion watchers run outside a profile runtime scope. In a multiplexed
+        gateway, reading ``self._session_db`` there can open the launch profile's
+        database even when the event belongs to a named profile. Use the store's
+        key-aware resolver so ownership checks and route resolution inspect the
+        same profile database.
+
+        Explicitly pinned DBs remain authoritative for tests and controlled
+        callers. Lightweight runners without a key-aware store retain the
+        historical ambient fallback.
+        """
+        from gateway.run import _SESSION_DB_UNPINNED
+
+        if getattr(self, "_session_db_pinned", _SESSION_DB_UNPINNED) is not _SESSION_DB_UNPINNED:
+            return self._session_db
+
+        store = getattr(self, "session_store", None)
+        resolve = getattr(store, "_db_for_key", None)
+        if not session_key or not callable(resolve):
+            # Bare lifecycle fixtures created with ``object.__new__`` do not
+            # initialize the property backing field. Production runners do;
+            # preserve their ambient fallback without making those fixtures
+            # accidentally open a real database.
+            if not hasattr(self, "_session_db_pinned"):
+                return None
+            return self._session_db
+
+        sync_db = resolve(session_key)
+        if sync_db is None:
+            return None
+        from hermes_state import AsyncSessionDB
+
+        def _borrowed_wrapper():
+            wrapper = AsyncSessionDB(sync_db)
+            wrapper.__dict__["_hermes_borrowed_handle"] = True
+            return wrapper
+
+        cache = getattr(self, "_session_db_handle_cache", None)
+        db_path = getattr(sync_db, "db_path", None)
+        if cache is None or db_path is None:
+            return _borrowed_wrapper()
+        return cache.get(Path(db_path), _borrowed_wrapper)
 
     async def _resolve_compression_lineage_target(
         self, session_db: Any, session_entry: Optional[SessionEntry], pinned_session_id: str,
@@ -90,7 +136,9 @@ class GatewayNotificationOwnershipMixin:
             return ""
         return target
 
-    async def _lookup_completion_owner(self, session_id: str, current_session_id: str = ""):
+    async def _lookup_completion_owner(
+        self, session_id: str, current_session_id: str = "", session_key: str = "",
+    ):
         """Nonmutating delegation proof shared by preflight and route resolution.
 
         A current route is an explicit ownership boundary, not a route to repair.
@@ -98,7 +146,7 @@ class GatewayNotificationOwnershipMixin:
         ``_delegate_from`` authorizes walking out of an execution transcript.
         """
         from gateway.run import _USER_BOUNDARY_END_REASONS
-        session_db = cast(Any, self)._session_db
+        session_db = cast(Any, self)._session_db_for_completion_key(session_key)
         if session_db is None:
             return "retry", session_id, None
         seen = set()
@@ -158,7 +206,12 @@ class GatewayNotificationOwnershipMixin:
         and the completion remains readable in the delegation records either way.
         """
         from gateway.run import _USER_BOUNDARY_END_REASONS
-        session_db = cast(Any, self._session_db)
+        session_db = cast(
+            Any,
+            self._session_db_for_completion_key(
+                str(getattr(session_entry, "session_key", "") or "")
+            ),
+        )
         if session_db is None:
             logger.warning(
                 "Async-delegation completion has no session database; "
@@ -171,7 +224,7 @@ class GatewayNotificationOwnershipMixin:
         # Snapshot before ownership awaits: a concurrent /stop or /new wins.
         run_generation = self._current_session_run_generation(session_entry.session_key)
         verdict, pinned_session_id, pinned_row = await self._lookup_completion_owner(
-            pinned_session_id, session_entry.session_id,
+            pinned_session_id, session_entry.session_id, session_entry.session_key,
         )
         if verdict != "deliver" or pinned_row is None:
             return await self._requeue_uncertain_completion(verdict, completion_ids)

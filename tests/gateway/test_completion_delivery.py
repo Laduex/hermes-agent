@@ -964,6 +964,24 @@ def test_completion_profile_transport_never_falls_back(monkeypatch, isolated_reg
         assert secondary.handle_message.await_args.args[0].source.profile == "research"
 
 
+def test_completion_profile_key_uses_own_session_store(tmp_path):
+    """Background ownership checks resolve the DB encoded by the session key."""
+    from hermes_state import SessionDB
+
+    profile_db = SessionDB(tmp_path / "research.db")
+    try:
+        runner = object.__new__(GatewayRunner)
+        runner.session_store = SimpleNamespace(_db_for_key=lambda _key: profile_db)
+
+        resolved = runner._session_db_for_completion_key(
+            "agent:research:telegram:dm:12345"
+        )
+
+        assert resolved._db is profile_db
+    finally:
+        profile_db.close()
+
+
 @pytest.mark.parametrize("event_type", ["watch_match", "watch_disabled"])
 @pytest.mark.parametrize("mode", ["concise", "off"])
 def test_idle_watch_drain_respects_notify_mode(monkeypatch, isolated_registry, event_type, mode):
