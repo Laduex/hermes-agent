@@ -102,6 +102,29 @@ def test_admission_marker_refuses_even_on_git_checkout(tmp_path, monkeypatch):
     assert "docker pull" in refusal.update_command
 
 
+def test_fork_image_marker_uses_fork_update_guidance(tmp_path, monkeypatch):
+    marker = tmp_path / "image-provenance.json"
+    marker.write_text(json.dumps({
+        "schema": 1,
+        "deployment_kind": "image",
+        "manager": "docker",
+        "image": "hermes-agent:prod-parity-a291edbff5",
+        "version": "1.0.0",
+        "revision": "a" * 40,
+    }))
+    monkeypatch.setattr("hermes_cli.image_provenance.IMAGE_PROVENANCE_PATH", marker)
+
+    from hermes_cli.config import format_docker_update_message, recommended_update_command_for_method
+
+    command = recommended_update_command_for_method("docker")
+    message = format_docker_update_message()
+
+    assert "hermes-agent:prod-parity-a291edbff5" in command
+    assert "nousresearch/hermes-agent" not in command
+    assert "hermes-agent:prod-parity-a291edbff5" in message
+    assert "nousresearch/hermes-agent" not in message
+
+
 def test_admission_invalid_marker_fails_closed(tmp_path, monkeypatch):
     import hermes_cli.image_provenance as ip
 

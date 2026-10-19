@@ -323,8 +323,25 @@ def is_nix_install_method(method: str) -> bool:
     return method == "nix" or method in _NIX_MANAGED_SYSTEMS
 
 
+_OFFICIAL_DOCKER_IMAGE = "nousresearch/hermes-agent"
+
+
+def _fork_docker_image() -> str | None:
+    """Return a custom image ref from the sealed provenance marker, if present."""
+    try:
+        from hermes_cli.image_provenance import read_image_provenance
+
+        provenance = read_image_provenance()
+    except Exception:
+        return None
+    if provenance is None or not provenance.valid or not provenance.image:
+        return None
+    image = provenance.image.strip()
+    return image if image and image != _OFFICIAL_DOCKER_IMAGE else None
+
+
 _UPDATE_COMMAND_BY_METHOD = {
-    "docker": "docker pull nousresearch/hermes-agent:latest",
+    "docker": f"docker pull {_OFFICIAL_DOCKER_IMAGE}:latest",
     "apt": "pkg upgrade hermes-agent",  # "apt" == Termux APT by contract; uses Termux's `pkg`.
 }
 
@@ -333,6 +350,8 @@ def recommended_update_command_for_method(method: str) -> str:
     """Return the update command or guidance for a given install method."""
     if is_nix_install_method(method):
         return _NIX_UPDATE_MSG
+    if method == "docker" and (image := _fork_docker_image()):
+        return f"rebuild or pull the fork image '{image}' using its deployment pipeline"
     return _UPDATE_COMMAND_BY_METHOD.get(method, "hermes update")
 
 
@@ -379,6 +398,14 @@ Notes:
 
 def format_docker_update_message() -> str:
     """Return the user-facing message for ``hermes update`` inside Docker."""
+    if image := _fork_docker_image():
+        return f"""\
+✗ ``hermes update`` doesn't apply inside this fork image ({image}).
+
+The container is managed by the fork's external image pipeline. Rebuild or
+pull the configured fork image, then reconcile the deployment without replacing
+its runtime-only extensions or persistent state.
+"""
     return _DOCKER_UPDATE_MESSAGE
 
 
