@@ -163,6 +163,11 @@ class TestPrepareToolPreview:
 
 class TestCuteToolMessagePreviewLength:
 
+    def test_skill_view_cute_message_uses_activated_label(self):
+        line = get_cute_tool_message("skill_view", {"name": "example-skill"}, 0.2)
+
+        assert line == "┊ ⭐️ skill activated example-skill  0.2s"
+
 
     def test_search_files_preview_uses_positive_configured_limit_not_default(self):
         set_tool_preview_max_len(80)
@@ -289,6 +294,13 @@ class TestBuildToolLabel:
         assert label == build_tool_preview("web_search", args)
         assert "Searching the web" not in (label or "")
 
+    def test_skill_view_uses_activated_label(self):
+        from agent.display import build_tool_label
+
+        assert build_tool_label("skill_view", {"name": "example-skill"}) == (
+            "skill activated example-skill"
+        )
+
 
 
 class TestBuildStatusPhrase:
@@ -306,6 +318,13 @@ class TestBuildStatusPhrase:
         )
         assert phrase is not None and len(phrase) <= 49
         assert phrase.endswith("…")
+
+    def test_skill_view_status_uses_activated_label(self):
+        from agent.display import build_status_phrase
+
+        assert build_status_phrase("skill_view", {"name": "example-skill"}) == (
+            "is skill activated example-skill…"
+        )
 
 
     def test_respects_friendly_labels_toggle(self):
