@@ -26,9 +26,11 @@ COPY --from=decision_inbox_source /tmp/decision-inbox/site-packages/ /tmp/decisi
 
 ARG HERMES_GIT_SHA
 ARG DECISION_INBOX_VERSION=0.3.4
+ARG HERMES_IMAGE_NAME=hermes-agent
 
-RUN /opt/hermes/.venv/bin/python -c "import importlib.metadata as metadata, shutil, sysconfig; from pathlib import Path; source = Path('/tmp/decision-inbox/site-packages'); target = Path(sysconfig.get_paths()['purelib']); [shutil.copytree(item, target / item.name, dirs_exist_ok=True) for item in source.iterdir()]; shutil.rmtree('/tmp/decision-inbox'); import hermes_decision_inbox; assert hermes_decision_inbox.__version__ == '${DECISION_INBOX_VERSION}'; assert metadata.version('hermes-decision-inbox') == '${DECISION_INBOX_VERSION}'"
+RUN /opt/hermes/.venv/bin/python -c "import importlib.metadata as metadata, json, shutil, sysconfig; from pathlib import Path; from packaging.markers import default_environment; from packaging.requirements import Requirement; source = Path('/tmp/decision-inbox/site-packages'); target = Path(sysconfig.get_paths()['purelib']); [shutil.copytree(item, target / item.name, dirs_exist_ok=True) for item in source.iterdir()]; shutil.rmtree('/tmp/decision-inbox'); dist = metadata.distribution('hermes-decision-inbox'); assert dist.version == '${DECISION_INBOX_VERSION}'; env = default_environment(); requirements = [Requirement(raw) for raw in (dist.requires or []) if not Requirement(raw).marker or Requirement(raw).marker.evaluate(env)]; available = {str(item.metadata['Name']).lower(): item.version for item in metadata.distributions()}; missing = [str(req) for req in requirements if req.name.lower() not in available]; incompatible = [f'{req} (installed {available[req.name.lower()]})' for req in requirements if req.name.lower() in available and not req.specifier.contains(available[req.name.lower()])]; assert not missing and not incompatible, f'missing/incompatible Decision Inbox dependencies: {missing + incompatible}'; import hermes_decision_inbox; assert hermes_decision_inbox.__version__ == '${DECISION_INBOX_VERSION}'; marker = Path('/etc/hermes/image-provenance.json'); payload = json.loads(marker.read_text()); payload['image'] = '${HERMES_IMAGE_NAME}'; marker.write_text(json.dumps(payload, sort_keys=True, separators=(',', ':')) + '\\n'); marker.chmod(0o444)"
 
 LABEL org.opencontainers.image.source="https://github.com/Laduex/hermes-agent" \
       com.laduex.hermes.revision="${HERMES_GIT_SHA}" \
+      com.laduex.hermes.image="${HERMES_IMAGE_NAME}" \
       com.laduex.hermes.decision-inbox-version="${DECISION_INBOX_VERSION}"

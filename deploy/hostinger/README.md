@@ -10,6 +10,12 @@ the last known-good image while taking the Hermes core from the newly-built
 image. This keeps the extension outside Hermes core and avoids treating the
 dirty VPS checkout as canonical.
 
+The final-image build discovers the target venv's Python site-packages path,
+checks the package's declared runtime dependencies, and rewrites the baked
+image provenance to the final Hostinger image name. Pass the immutable final
+image tag as `HERMES_IMAGE_NAME`; do not deploy the core image directly, or the
+Decision Inbox extension will be absent.
+
 For each release, record the following in the VPS deployment metadata:
 
 - fork commit and upstream base commit;
