@@ -160,6 +160,35 @@ def test_adapter_auth_check_stamps_secondary_profile(monkeypatch):
     assert captured["profile"] == "coder"
 
 
+def test_discord_allow_from_authorizes_secondary_profile_guild_sender(monkeypatch):
+    """Discord's allow_from applies to guild senders as well as DMs under multiplex."""
+    from gateway.run import GatewayRunner
+
+    _clear_auth_env(monkeypatch)
+    runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig(multiplex_profiles=True)
+    runner.adapters = {}
+    runner._profile_adapters = {
+        "coder": {
+            Platform.DISCORD: SimpleNamespace(
+                config=SimpleNamespace(extra={"allow_from": ["111"]}),
+            ),
+        },
+    }
+
+    source = SessionSource(
+        platform=Platform.DISCORD,
+        user_id="111",
+        chat_id="guild-channel",
+        user_name="111",
+        chat_type="channel",
+        profile="coder",
+    )
+
+    assert runner._adapter_extra_allowlist_authorizes(source, "111", True) is True
+    assert runner._adapter_extra_allowlist_authorizes(source, "222", True) is False
+
+
 def test_startup_guard_gateway_allow_all_reads_scope_not_environ(monkeypatch):
     """The GATEWAY_ALLOW_ALL_USERS opt-in check inside the startup guard
     must honor the active profile secret scope (#93522): the default
