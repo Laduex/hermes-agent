@@ -15,7 +15,7 @@ FROM ${RUNTIME_IMAGE} AS decision_inbox_source
 # previous live image used Python 3.13.
 RUN mkdir -p /tmp/decision-inbox/bin /tmp/decision-inbox/site-packages && \
     cp /opt/hermes/.venv/bin/decision-inbox /tmp/decision-inbox/bin/decision-inbox && \
-    /opt/hermes/.venv/bin/python -c "import importlib.metadata as metadata, shutil; from pathlib import Path; import hermes_decision_inbox; root = Path('/tmp/decision-inbox/site-packages'); shutil.copytree(Path(hermes_decision_inbox.__file__).parent, root / 'hermes_decision_inbox'); dist = Path(metadata.distribution('hermes-decision-inbox')._path); shutil.copytree(dist, root / dist.name)"
+    /opt/hermes/.venv/bin/python -c "import importlib, importlib.metadata as metadata, shutil; from pathlib import Path; import hermes_decision_inbox; root = Path('/tmp/decision-inbox/site-packages'); modules = {'hermes_decision_inbox': Path(hermes_decision_inbox.__file__).parent, 'yaml': Path(importlib.import_module('yaml').__file__).parent}; [shutil.copytree(path, root / name) for name, path in modules.items()]; distributions = [metadata.distribution(name)._path for name in ('hermes-decision-inbox', 'PyYAML')]; [shutil.copytree(dist, root / dist.name) for dist in distributions]"
 
 FROM ${CORE_IMAGE}
 
