@@ -1,0 +1,335 @@
+diff --git a/README.md b/README.md
+index 578b72f19..e97a0046f 100644
+--- a/README.md
++++ b/README.md
+@@ -231,6 +231,7 @@ Some keys also accept an older name: `apiKey` for `api_key`, `budget` for `recal
+ | `mirror_to_own_bank` | `false` | Also write to `bank_id` when the template resolves to a different bank, so a profile keeps its own memory while working in project banks. |
+ | `additional_banks` | — | Extra banks to write to and recall from, in priority order. |
+ | `recall_additional_banks` | — | Extra banks to recall from but never write to, searched after the write banks. Alias `recallAdditionalBanks`, the name the Claude Code integration uses. A bank also listed in `additional_banks` stays writable. |
++| `read_bank_ids` | — | Extra approved banks available only to explicit `hindsight_recall` and `hindsight_reflect` calls. Automatic recall and writes stay in the primary bank. |
+ | `trusted_project_dirs` | — | Absolute folders whose git repositories may choose their own bank with a `.hindsight/config.toml`. Empty by default, so a cloned repository cannot redirect your memory. |
+ 
+ A bank's missions, dispositions, mental models and directives come from a [bank template](https://hindsight.vectorize.io/templates), which `hermes memory setup` offers to apply, or from the bank's config (control plane or `PATCH /v1/default/banks/{bank_id}/config`). The old `bank_mission` and `bank_retain_mission` keys were never applied and are no longer read.
+@@ -239,7 +240,7 @@ A bank's missions, dispositions, mental models and directives come from a [bank
+ 
+ The primary bank is chosen in this order: a [`chats`](#per-chat-settings--chats) entry's `bank_id`, then a `.hindsight/config.toml` in a trusted repository, then `bank_id_template`, then `HINDSIGHT_BANK_ID` or `bank_id`. Writes go to the primary, then `bank_id` when `mirror_to_own_bank` is on, then each `additional_banks` entry. Recall searches the same banks and then each `recall_additional_banks` entry, all at once, each with the configured budget and `recall_max_tokens` (or an even share of it when `recall_max_tokens_mode` is `split`); results are merged in that order and deduplicated by text. Reflect uses the primary bank only.
+ 
+-The three list settings take a JSON list or comma-separated text; use the JSON form for a value that contains a comma.
++The list settings take a JSON list or comma-separated text; use the JSON form for a value that contains a comma.
+ 
+ A failing extra bank is skipped for five minutes, with one warning when it goes down and one info line when it answers again; recall and writes cool down separately, and a bank misses the writes made while its writes are cooling down. An extra bank that has not answered after 80% of `timeout` counts as failing, so it never costs the primary its results. A failing primary bank fails the call exactly as it does with a single bank, and a write stops there, before any extra bank is touched.
+ 
+diff --git a/__init__.py b/__init__.py
+index 64c01fbeb..06dd1a374 100644
+--- a/__init__.py
++++ b/__init__.py
+@@ -78,6 +78,7 @@ from .settings import (
+     _format_memory,
+     _normalize_min_scores,
+     _normalize_observation_scopes,
++    _normalize_read_bank_ids,
+     _normalize_string_list,
+     _parse_float_setting,
+     _parse_int_setting,
+@@ -772,6 +773,7 @@ class HindsightMemoryProvider(MemoryProvider):
+         self._extra_bank_down_until: dict[tuple[str, str], float] = {}
+         self._additional_bank_ids: list[str] = []
+         self._recall_additional_bank_ids: list[str] = []
++        self._read_bank_ids: list[str] = []
+         self._write_bank_ids: list[str] = ["hermes"]
+         self._memory_mode = "hybrid"  # "context", "tools", or "hybrid"
+         self._prefetch_method = "recall"  # "recall" or "reflect"
+@@ -984,6 +986,11 @@ class HindsightMemoryProvider(MemoryProvider):
+                 "description": "Optional template to derive bank_id dynamically. Placeholders: {profile}, {workspace}, {project}, {platform}, {user}, {session}. {project} is the git repository name (shared across worktrees, empty outside a repository). Example: hermes-{project}",
+                 "default": "",
+             },
++            {
++                "key": "read_bank_ids",
++                "description": "Additional approved banks available only to explicit hindsight_recall and hindsight_reflect calls. Automatic recall and writes stay in the primary bank.",
++                "default": "",
++            },
+             {
+                 "key": "recall_budget",
+                 "description": "Recall thoroughness",
+@@ -1856,6 +1863,7 @@ class HindsightMemoryProvider(MemoryProvider):
+         self._recall_additional_bank_ids = _normalize_string_list(
+             cfg.get("recall_additional_banks") or cfg.get("recallAdditionalBanks")
+         )
++        self._read_bank_ids = _normalize_read_bank_ids(cfg.get("read_bank_ids"), self._bank_id)
+         budget = cfg.get("recall_budget") or cfg.get("budget") or banks.get("budget", "mid")
+         self._budget = budget if budget in _VALID_BUDGETS else "mid"
+         # Reflect runs an agentic loop per budget step, so the recall budget that suits search can
+@@ -2054,6 +2062,13 @@ class HindsightMemoryProvider(MemoryProvider):
+         if self._writes_disabled:  # the retain tool is not offered to a read-only kanban worker
+             tail = tail.replace(_RETAIN_GUIDANCE, "")
+         block = f"# Hindsight Memory\nActive{label}. Bank: {self._bank_id}, budget: {self._budget}.\n{tail}"
++        if self._read_bank_ids:
++            readable = ", ".join(self._read_bank_ids)
++            block += (
++                " Automatic recall and hindsight_retain use only the primary bank."
++                " Explicit hindsight_recall and hindsight_reflect may also read these"
++                f" authorized banks: {readable}."
++            )
+         if self._session_context_block is None:
+             self._session_context_block = self._load_session_context()
+         return f"{block}\n\n{self._session_context_block}" if self._session_context_block else block
+@@ -2114,7 +2129,9 @@ class HindsightMemoryProvider(MemoryProvider):
+             logger.debug("Prefetch: skipped (%s)", why)
+         return why is not None
+ 
+-    def _recall(self, query: str) -> list:
++    def _recall(
++        self, query: str, *, bank_ids: list[str] | None = None, max_tokens: int | None = None,
++    ) -> list:
+         """Semantic recall across the write set (primary bank first, then
+         mirrors/additional banks), then any recall-only banks. A result whose text an
+         earlier bank already returned is dropped.
+@@ -2125,12 +2142,15 @@ class HindsightMemoryProvider(MemoryProvider):
+         recall does; a failing extra bank is skipped with a warning.
+         Single-bank configs query exactly ``_bank_id``.
+         """
++        selected_bank_ids = self._build_recall_bank_ids() if bank_ids is None else bank_ids
+         bank_ids = [
+             bank_id
+-            for i, bank_id in enumerate(self._build_recall_bank_ids())
++            for i, bank_id in enumerate(selected_bank_ids)
+             if i == 0 or self._extra_bank_available("recall", bank_id)
+         ]
+-        max_tokens = self._recall_max_tokens
++        if not bank_ids:
++            return []
++        max_tokens = self._recall_max_tokens if max_tokens is None else max_tokens
+         # Split over the banks actually queried: an extra bank paused after failures takes no
+         # share. Each bank keeps at least one token so a tiny budget still asks every bank (#5426).
+         if self._recall_split_tokens:
+@@ -2192,8 +2212,10 @@ class HindsightMemoryProvider(MemoryProvider):
+             seen.update(text for r in kept if (text := getattr(r, "text", None)))
+         return results
+ 
+-    def _reflect(self, query: str) -> str | None:
+-        kwargs: Dict[str, Any] = {"bank_id": self._bank_id, "query": query, "budget": self._reflect_budget}
++    def _reflect(self, query: str, *, bank_id: str | None = None) -> str | None:
++        kwargs: Dict[str, Any] = {
++            "bank_id": bank_id or self._bank_id, "query": query, "budget": self._reflect_budget,
++        }
+         if self._reflect_tags:
+             kwargs.update(tags=self._reflect_tags, tags_match=self._reflect_tags_match)
+         try:
+@@ -2658,9 +2680,47 @@ class HindsightMemoryProvider(MemoryProvider):
+         # An async retain is only accepted here; the memory is searchable once the server processes it.
+         return "Memory queued for storage." if self._retain_async else "Memory stored successfully."
+ 
++    def _recall_explicit(self, query: str) -> str:
++        bank_ids = [self._bank_id, *self._read_bank_ids]
++        per_bank_tokens = max(1, self._recall_max_tokens // len(bank_ids))
++        memories: dict[str, tuple[Any, list[str]]] = {}
++        errors = []
++        attempted = []
++        for index, bank_id in enumerate(bank_ids):
++            if index and not self._extra_bank_available("recall", bank_id):
++                continue
++            attempted.append(bank_id)
++            try:
++                results = self._recall(query, bank_ids=[bank_id], max_tokens=per_bank_tokens)
++            except Exception as exc:
++                errors.append((bank_id, exc))
++                if index:
++                    self._log_bank_failure("recall", bank_id, exc)
++                logger.warning("hindsight_recall failed for bank %s: %s", bank_id, exc)
++                continue
++            if index:
++                self._mark_bank_ok("recall", bank_id)
++            for result in results:
++                text = str(getattr(result, "text", "") or "").strip()
++                if text:
++                    if text not in memories:
++                        memories[text] = (result, [])
++                    memories[text][1].append(bank_id)
++        if not memories and errors and len(errors) == len(attempted):
++            raise errors[0][1]
++        if not memories:
++            return "No relevant memories found."
++        tz = _hermes_now().tzinfo
++        return "\n".join(
++            f"{index}. [{', '.join(sources)}] {_format_memory(memory, tz)}"
++            for index, (memory, sources) in enumerate(memories.values(), 1)
++        )
++
+     def _tool_recall(self, args: dict) -> str:
+         query = args["query"]
+         logger.debug("Tool hindsight_recall: bank=%s, query_len=%d, budget=%s", self._bank_id, len(query), self._budget)
++        if self._read_bank_ids:
++            return self._recall_explicit(query)
+         results = self._recall(query)
+         logger.debug("Tool hindsight_recall: %d results", len(results))
+         tz = _hermes_now().tzinfo
+@@ -2669,12 +2729,40 @@ class HindsightMemoryProvider(MemoryProvider):
+             or "No relevant memories found."
+         )
+ 
++    def _reflect_explicit(self, query: str) -> str:
++        bank_ids = [self._bank_id, *self._read_bank_ids]
++        reflections = []
++        errors = []
++        attempted = []
++        for index, bank_id in enumerate(bank_ids):
++            if index and not self._extra_bank_available("reflect", bank_id):
++                continue
++            attempted.append(bank_id)
++            try:
++                text = self._reflect(query, bank_id=bank_id) or ""
++            except Exception as exc:
++                errors.append((bank_id, exc))
++                if index:
++                    self._log_bank_failure("reflect", bank_id, exc)
++                logger.warning("hindsight_reflect failed for bank %s: %s", bank_id, exc)
++                continue
++            if index:
++                self._mark_bank_ok("reflect", bank_id)
++            text = str(text).strip()
++            if text:
++                reflections.append((bank_id, text))
++        if not reflections and errors and len(errors) == len(attempted):
++            raise errors[0][1]
++        if not reflections:
++            return "No relevant memories found."
++        return "\n\n".join(f"## {bank_id}\n{text}" for bank_id, text in reflections)
++
+     def _tool_reflect(self, args: dict) -> str:
+         query = args["query"]
+         logger.debug(
+             "Tool hindsight_reflect: bank=%s, query_len=%d, budget=%s", self._bank_id, len(query), self._reflect_budget
+         )
+-        text = self._reflect(query) or ""
++        text = self._reflect_explicit(query) if self._read_bank_ids else self._reflect(query) or ""
+         logger.debug("Tool hindsight_reflect: response_len=%d", len(text))
+         return text or "No relevant memories found."
+ 
+diff --git a/config_schema.py b/config_schema.py
+index 60d22b735..33d184b22 100644
+--- a/config_schema.py
++++ b/config_schema.py
+@@ -74,6 +74,14 @@ CONFIG_SCHEMA = ProviderConfigSchema(
+             inline=True,
+             description="Extra Hindsight banks to recall from but never write to, searched after the write banks (comma-separated). A bank also in Additional banks stays writable.",
+         ),
++        ProviderField(
++            key="read_bank_ids",
++            label="Explicit read-only banks",
++            kind=KIND_TEXT,
++            default="",
++            inline=True,
++            description="Additional approved banks available only to explicit hindsight_recall and hindsight_reflect calls. Automatic recall and writes stay in the primary bank.",
++        ),
+         ProviderField(
+             key="trusted_project_dirs",
+             label="Trusted project folders",
+diff --git a/settings.py b/settings.py
+index cac7f91dd..61b40195c 100644
+--- a/settings.py
++++ b/settings.py
+@@ -109,6 +109,21 @@ def _normalize_string_list(value: Any) -> List[str]:
+     return normalized
+ 
+ 
++def _normalize_read_bank_ids(value: Any, primary_bank_id: str) -> List[str]:
++    """Normalize explicit read-only banks, excluding the primary and unsafe IDs."""
++    normalized: list[str] = []
++    seen = {str(primary_bank_id or "").strip()}
++    for bank_id in _normalize_string_list(value):
++        if bank_id != _sanitize_bank_segment(bank_id):
++            logger.warning("Ignoring invalid Hindsight read bank id: %r", bank_id)
++            continue
++        if bank_id in seen:
++            continue
++        seen.add(bank_id)
++        normalized.append(bank_id)
++    return normalized
++
++
+ def _local_date(value: Any, tz: tzinfo | None) -> str:
+     """A server timestamp (UTC ISO 8601, or a datetime) as ``YYYY-MM-DD`` in *tz*, else ``""``.
+ 
+diff --git a/tests/test_multibank.py b/tests/test_multibank.py
+index 6fb3f96a2..3482c97bd 100644
+--- a/tests/test_multibank.py
++++ b/tests/test_multibank.py
+@@ -1,6 +1,7 @@
+ """Tests for per-project bank walk-up and multi-bank fan-out."""
+ 
+ import asyncio
++import json
+ import logging
+ from unittest.mock import MagicMock, patch
+ from pathlib import Path
+@@ -9,7 +10,7 @@ from types import SimpleNamespace
+ import pytest
+ 
+ import hindsight_hermes as plugin
+-from hindsight_hermes.settings import _discover_cwd_bank_id, _repository_root
++from hindsight_hermes.settings import _discover_cwd_bank_id, _normalize_read_bank_ids, _repository_root
+ 
+ HindsightMemoryProvider = plugin.HindsightMemoryProvider
+ 
+@@ -167,6 +168,44 @@ def test_provider_recall_dedupes_across_banks():
+     assert texts == ["Fact 1", "Fact 2", "Fact 3"]
+ 
+ 
++def test_read_bank_ids_exclude_primary_deduplicate_and_reject_unsafe_ids():
++    assert _normalize_read_bank_ids(
++        ["primary", "vault", "vault", "unsafe bank"], "primary"
++    ) == ["vault"]
++
++
++def test_explicit_read_banks_are_not_used_for_automatic_recall_or_writes():
++    provider = _provider_with({"bank_id": "primary", "read_bank_ids": ["vault"]})
++    assert provider._read_bank_ids == ["vault"]
++    assert provider._write_bank_ids == ["primary"]
++
++    queried = []
++    _fake_recall(provider, {"primary": ["primary fact"], "vault": ["vault fact"]}, queried)
++    result = json.loads(provider.handle_tool_call("hindsight_recall", {"query": "memory"}))["result"]
++    assert queried == ["primary", "vault"]
++    assert "[primary]" in result and "primary fact" in result
++    assert "[vault]" in result and "vault fact" in result
++
++    queried.clear()
++    provider._recall("automatic query")
++    assert queried == ["primary"]
++
++
++def test_explicit_reflect_reads_only_the_primary_and_allowlisted_banks():
++    provider = _provider_with({"bank_id": "primary", "read_bank_ids": ["vault"]})
++    queried = []
++
++    class _Client:
++        async def areflect(self, bank_id, **kwargs):
++            queried.append(bank_id)
++            return SimpleNamespace(text=f"reflection from {bank_id}")
++
++    provider._run_hindsight_operation = lambda op: asyncio.run(op(_Client()))
++    result = json.loads(provider.handle_tool_call("hindsight_reflect", {"query": "memory"}))["result"]
++    assert queried == ["primary", "vault"]
++    assert result == "## primary\nreflection from primary\n\n## vault\nreflection from vault"
++
++
+ def test_provider_sync_turn_retains_to_all_write_banks():
+     provider = HindsightMemoryProvider()
+     provider._bank_id = "b1"
+diff --git a/tests/test_provider.py b/tests/test_provider.py
+index ff0f406a1..d1de34e95 100644
+--- a/tests/test_provider.py
++++ b/tests/test_provider.py
+@@ -674,6 +674,12 @@ def test_retain_strategy_is_exposed_as_a_setting(provider):
+     assert "retain_strategy" in keys
+ 
+ 
++def test_explicit_read_only_banks_are_exposed_as_a_setting(provider):
++    instance, _ = provider()
++    keys = {option["key"] for option in instance.get_config_schema()}
++    assert "read_bank_ids" in keys
++
++
+ def test_version_probe_sends_plugin_user_agent(monkeypatch):
+     import urllib.request
+ 
