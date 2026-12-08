@@ -3559,6 +3559,7 @@ display:
       memory: "memory"
       skills: "skills"
       skill: "skill"
+      skill_view: "skill activated"
       create: "create"
       speak: "speak"
       send: "send"
